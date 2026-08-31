@@ -1,0 +1,144 @@
+name: API Automation CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Which suite to run"
+        required: false
+        default: "regression"
+        type: choice
+        options: [smoke, regression, full]
+
+env:
+  JWT_SECRET_KEY: ci-secret-key-not-for-production
+  DEFAULT_ADMIN_EMAIL: admin@example.com
+  DEFAULT_ADMIN_PASSWORD: AdminPass123
+
+jobs:
+  smoke:
+    name: Smoke Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ecommerce_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Start API server
+        env:
+          DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/ecommerce_test
+        run: |
+          nohup uvicorn app.main:app --host 0.0.0.0 --port 8000 > api.log 2>&1 &
+          for i in {1..20}; do
+            curl -sf http://localhost:8000/health && break
+            sleep 1
+          done
+
+      - name: Run smoke tests
+        env:
+          API_BASE_URL: http://localhost:8000
+          TEST_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/ecommerce_test
+        run: pytest -m smoke --alluredir=reports/allure-results
+
+      - name: Show API logs on failure
+        if: failure()
+        run: cat api.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-allure-results
+          path: reports/allure-results
+
+  api-tests:
+    name: Full API Test Suite
+    runs-on: ubuntu-latest
+    needs: smoke
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ecommerce_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Start API server
+        env:
+          DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/ecommerce_test
+        run: |
+          nohup uvicorn app.main:app --host 0.0.0.0 --port 8000 > api.log 2>&1 &
+          for i in {1..20}; do
+            curl -sf http://localhost:8000/health && break
+            sleep 1
+          done
+
+      - name: Run API + DB validation tests
+        env:
+          API_BASE_URL: http://localhost:8000
+          TEST_DATABASE_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/ecommerce_test
+        run: |
+          pytest -m "${{ github.event.inputs.suite || 'regression' }}" \
+            -n auto \
+            --alluredir=reports/allure-results \
+            --reruns 1 --reruns-delay 2
+
+      - name: Show API logs on failure
+        if: failure()
+        run: cat api.log
+
+      - name: Generate Allure report summary
+        if: always()
+        run: |
+          echo "Allure raw results collected in reports/allure-results" >> $GITHUB_STEP_SUMMARY
+          echo "Download the 'allure-results' artifact and run 'allure serve' locally to view the full report." >> $GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: allure-results
+          path: reports/allure-results
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api-server-log
+          path: api.log

@@ -1,0 +1,19 @@
+# Test-runner image: runs the pytest + Allure automation suite against
+# the backend + database services started by docker-compose.
+FROM python:3.12-slim
+
+WORKDIR /suite
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq-dev gcc \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy the whole project: app/ is imported by database/queries-adjacent
+# config re-use isn't required, but tests import app.config for the JWT
+# secret in a couple of token-tampering tests, so app/ must be present too.
+COPY . .
+
+CMD ["pytest", "-m", "regression"]

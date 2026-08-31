@@ -1,0 +1,63 @@
+version: "3.9"
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: ecommerce_db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ecommerce_dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.app
+    container_name: ecommerce_api
+    environment:
+      ENVIRONMENT: dev
+      DATABASE_URL: postgresql+psycopg2://postgres:postgres@db:5432/ecommerce_dev
+      JWT_SECRET_KEY: docker-compose-dev-secret
+      ACCESS_TOKEN_EXPIRE_MINUTES: "30"
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  tests:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.tests
+    container_name: ecommerce_tests
+    environment:
+      TEST_ENV: dev
+      API_BASE_URL: http://api:8000
+      TEST_DATABASE_URL: postgresql+psycopg2://postgres:postgres@db:5432/ecommerce_dev
+      JWT_SECRET_KEY: docker-compose-dev-secret
+      DEFAULT_ADMIN_EMAIL: admin@example.com
+      DEFAULT_ADMIN_PASSWORD: AdminPass123
+    volumes:
+      - ./reports:/suite/reports
+    depends_on:
+      api:
+        condition: service_healthy
+    profiles:
+      - test  # run explicitly with `docker compose --profile test run tests`
+
+volumes:
+  pgdata:
